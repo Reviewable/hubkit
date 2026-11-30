@@ -82,6 +82,35 @@ test('revalidates boolean responses with an ETag and skips uncacheable responses
   assert.equal(fetch.mock.callCount(), 8);
 });
 
+for (const [directive, status] of [['no-cache', 204], ['no-store', 404]]) {
+  test(`a boolean 304 with ${directive} skips cache restoration`, async t => {
+    const cacheHeaders = {etag: 'assignee', 'cache-control': 'max-age=0'};
+    const assignable = status === 204;
+    let attempt = 0;
+    const fetch = t.mock.fn(async (_url, config) => {
+      if (++attempt === 1) {
+        return assignable ? new globalThis.Response(null, {status, headers: cacheHeaders}) :
+          json({message: 'Not Found'}, status, cacheHeaders);
+      }
+      if (attempt === 2) {
+        assert.equal(config.headers['If-None-Match'], 'assignee');
+        return new globalThis.Response(null, {
+          status: 304, headers: {'cache-control': `${directive}, max-age=60`}
+        });
+      }
+      assert.equal(config.headers['If-None-Match'], undefined);
+      return assignable ? json({message: 'Not Found'}, 404) :
+        new globalThis.Response(null, {status: 204});
+    });
+    const hubkit = createHubkit('Node', fetch);
+    const options = {boolean: true};
+    assert.equal(await hubkit.request('/assignee', options), assignable);
+    assert.equal(await hubkit.request('/assignee', options), assignable);
+    assert.equal(await hubkit.request('/assignee', options), !assignable);
+    assert.equal(fetch.mock.callCount(), 3);
+  });
+}
+
 test('charges all successful REST pages once and retains their size on revalidation', async t => {
   const firstPage = [{title: 'Résumé'}];
   const lastPage = [{title: 'Final page'}];
