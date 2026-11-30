@@ -10,6 +10,7 @@ if (typeof require !== 'undefined') {
   const isNode = typeof process !== 'undefined' && process.versions && process.versions.node;
 
   const RESPONSE_JSON_PARSE_ERROR = Symbol('hubkit.responseJsonParseError');
+  const BOOLEAN_CACHE_MAX_AGE_MS = 60_000;
   // Share transports within a pending cache entry, independently of caller-specific processing.
   const inFlightRequests = new WeakMap();
 
@@ -480,8 +481,8 @@ if (typeof require !== 'undefined') {
               ), res);
             } else {
               const pageSize = cacheable ? (
-                rawData ? rawData.length || rawData.size || rawData.byteLength :
-                res.data ? res.data.size || res.data.byteLength : 1
+                (rawData ? rawData.length || rawData.size || rawData.byteLength :
+                res.data?.size || res.data?.byteLength) || 1
               ) : 0;
               let nextUrl;
               if (res.headers.get('link')) {
@@ -544,13 +545,20 @@ if (typeof require !== 'undefined') {
               if (cacheable) {
                 if (options.stats) options.stats.record(shared, pageSize);
                 const size = previousPagesSize + pageSize;
-                if (options.cache.get(cacheKey) === cacheEntry && res.status === 200 &&
-                    (res.headers.get('etag') || res.headers.get('cache-control')) &&
+                const eTag = res.headers.get('etag');
+                const cacheControl = res.headers.get('cache-control');
+                const booleanResult = options.boolean && typeof result === 'boolean' &&
+                  (res.status === 204 || res.status === 404);
+                const cacheableResponse = booleanResult ?
+                  !/(?:^|,)\s*no-(?:cache|store)\b/i.test(cacheControl ?? '') :
+                  res.status === 200 && (eTag || cacheControl);
+                if (options.cache.get(cacheKey) === cacheEntry && cacheableResponse &&
                     size <= options.cache.maxSize * options.maxItemSizeRatio) {
+                  const expiry = booleanResult && !cacheControl && !eTag ?
+                    Date.now() + BOOLEAN_CACHE_MAX_AGE_MS : parseExpiry(res.headers);
                   options.cache.set(cacheKey, {
-                    value: result, nextPage, eTag: res.headers.get('etag'), status: res.status,
-                    headers: res.headers, timestamp: res.timestamp, size,
-                    expiry: parseExpiry(res.headers)
+                    value: result, nextPage, eTag, status: res.status,
+                    headers: res.headers, timestamp: res.timestamp, size, expiry
                   });
                 }
               }
