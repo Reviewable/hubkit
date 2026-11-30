@@ -25,6 +25,92 @@ function json(value, status = 200, headers = {}) {
   });
 }
 
+test('caches headerless booleans briefly and isolates them by token and format', async t => {
+  let now = Date.now(), assignable = true;
+  const clock = class extends Date {static now() {return now;}};
+  const fetch = t.mock.fn(async () => assignable ?
+    new globalThis.Response(null, {status: 204}) : json({message: 'Not Found'}, 404));
+  const hubkit = createHubkit('Node', fetch, {Date: clock});
+  const path = '/repos/owner/repo/assignees/user';
+  const options = {boolean: true, token: 'first-token', responseType: 'arraybuffer'};
+  const otherToken = {...options, token: 'second-token'};
+
+  assert.equal(await hubkit.request(path, options), true);
+  assignable = false;
+  assert.equal(await hubkit.request(path, options), true);
+  assert.equal(await hubkit.request(path, otherToken), false);
+  assert.equal(await hubkit.request(path, otherToken), false);
+  await assert.rejects(hubkit.request(path, {
+    token: otherToken.token, responseType: options.responseType
+  }), {status: 404});
+  assert.equal(fetch.mock.callCount(), 3);
+
+  now += 60_000;
+  assert.equal(await hubkit.request(path, options), false);
+  assert.equal(fetch.mock.callCount(), 4);
+  assignable = true;
+  assert.equal(await hubkit.request(path, {...options, fresh: true}), true);
+  assert.equal(fetch.mock.callCount(), 5);
+});
+
+test('revalidates boolean responses with an ETag and skips uncacheable responses', async t => {
+  const fetch = t.mock.fn(async (url, config) => {
+    if (url.pathname === '/forbidden') return json({message: 'Forbidden'}, 403);
+    if (url.pathname === '/unavailable') {
+      return json({message: 'Assignment unavailable'}, 404, {'cache-control': 'max-age=60'});
+    }
+    if (url.pathname === '/no-store') {
+      return json({message: 'Not Found'}, 404, {'cache-control': 'no-store, max-age=60'});
+    }
+    if (config.headers['If-None-Match'] === 'assignee') {
+      return new globalThis.Response(null, {status: 304, headers: {'cache-control': 'max-age=60'}});
+    }
+    return new globalThis.Response(null, {
+      status: 204, headers: {etag: 'assignee', 'cache-control': 'max-age=0'}
+    });
+  });
+  const hubkit = createHubkit('Node', fetch);
+  const options = {boolean: true};
+  for (let i = 0; i < 3; i++) assert.equal(await hubkit.request('/assignee', options), true);
+  assert.equal(fetch.mock.callCount(), 2);
+
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await hubkit.request('/no-store', options), false);
+    await assert.rejects(hubkit.request('/unavailable', options), {status: 404});
+    await assert.rejects(hubkit.request('/forbidden', options), {status: 403});
+  }
+  assert.equal(fetch.mock.callCount(), 8);
+});
+
+for (const [directive, status] of [['no-cache', 204], ['no-store', 404]]) {
+  test(`a boolean 304 with ${directive} skips cache restoration`, async t => {
+    const cacheHeaders = {etag: 'assignee', 'cache-control': 'max-age=0'};
+    const assignable = status === 204;
+    let attempt = 0;
+    const fetch = t.mock.fn(async (_url, config) => {
+      if (++attempt === 1) {
+        return assignable ? new globalThis.Response(null, {status, headers: cacheHeaders}) :
+          json({message: 'Not Found'}, status, cacheHeaders);
+      }
+      if (attempt === 2) {
+        assert.equal(config.headers['If-None-Match'], 'assignee');
+        return new globalThis.Response(null, {
+          status: 304, headers: {'cache-control': `${directive}, max-age=60`}
+        });
+      }
+      assert.equal(config.headers['If-None-Match'], undefined);
+      return assignable ? json({message: 'Not Found'}, 404) :
+        new globalThis.Response(null, {status: 204});
+    });
+    const hubkit = createHubkit('Node', fetch);
+    const options = {boolean: true};
+    assert.equal(await hubkit.request('/assignee', options), assignable);
+    assert.equal(await hubkit.request('/assignee', options), assignable);
+    assert.equal(await hubkit.request('/assignee', options), !assignable);
+    assert.equal(fetch.mock.callCount(), 3);
+  });
+}
+
 test('charges all successful REST pages once and retains their size on revalidation', async t => {
   const firstPage = [{title: 'Résumé'}];
   const lastPage = [{title: 'Final page'}];

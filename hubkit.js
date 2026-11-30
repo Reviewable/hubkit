@@ -10,6 +10,8 @@ if (typeof require !== 'undefined') {
   const isNode = typeof process !== 'undefined' && process.versions && process.versions.node;
 
   const RESPONSE_JSON_PARSE_ERROR = Symbol('hubkit.responseJsonParseError');
+  const BOOLEAN_CACHE_MAX_AGE_MS = 60_000;
+  const BOOLEAN_CACHE_OPT_OUT = /(?:^|,)\s*no-(?:cache|store)\b/i;
   // Share transports within a pending cache entry, independently of caller-specific processing.
   const inFlightRequests = new WeakMap();
 
@@ -401,8 +403,10 @@ if (typeof require !== 'undefined') {
               // Cache keys include the token, so user-specific headers are safe to replay.
               extractMetadata(cachedItem.headers, options.metadata, cachedItem.timestamp);
               extractMetadata(res.headers, options.metadata, res.timestamp);
+              const booleanOptOut = isBooleanResult(cachedItem.status, cachedItem.value) &&
+                BOOLEAN_CACHE_OPT_OUT.test(res.headers.get('cache-control') ?? '');
               // Restore our in-flight entry without overwriting a newer concurrent request.
-              if (options.cache.get(cacheKey) === cacheEntry) {
+              if (!booleanOptOut && options.cache.get(cacheKey) === cacheEntry) {
                 const entry = {...cachedItem, expiry: parseExpiry(res.headers)};
                 if (res.headers.has('x-oauth-scopes')) {
                   // Preserve the body and unrelated headers while retaining the latest scopes.
@@ -480,8 +484,8 @@ if (typeof require !== 'undefined') {
               ), res);
             } else {
               const pageSize = cacheable ? (
-                rawData ? rawData.length || rawData.size || rawData.byteLength :
-                res.data ? res.data.size || res.data.byteLength : 1
+                (rawData ? rawData.length || rawData.size || rawData.byteLength :
+                res.data?.size || res.data?.byteLength) || 1
               ) : 0;
               let nextUrl;
               if (res.headers.get('link')) {
@@ -544,13 +548,19 @@ if (typeof require !== 'undefined') {
               if (cacheable) {
                 if (options.stats) options.stats.record(shared, pageSize);
                 const size = previousPagesSize + pageSize;
-                if (options.cache.get(cacheKey) === cacheEntry && res.status === 200 &&
-                    (res.headers.get('etag') || res.headers.get('cache-control')) &&
+                const eTag = res.headers.get('etag');
+                const cacheControl = res.headers.get('cache-control');
+                const booleanResult = options.boolean && isBooleanResult(res.status, result);
+                const cacheableResponse = booleanResult ?
+                  !BOOLEAN_CACHE_OPT_OUT.test(cacheControl ?? '') :
+                  res.status === 200 && (eTag || cacheControl);
+                if (options.cache.get(cacheKey) === cacheEntry && cacheableResponse &&
                     size <= options.cache.maxSize * options.maxItemSizeRatio) {
+                  const expiry = booleanResult && !cacheControl && !eTag ?
+                    Date.now() + BOOLEAN_CACHE_MAX_AGE_MS : parseExpiry(res.headers);
                   options.cache.set(cacheKey, {
-                    value: result, nextPage, eTag: res.headers.get('etag'), status: res.status,
-                    headers: res.headers, timestamp: res.timestamp, size,
-                    expiry: parseExpiry(res.headers)
+                    value: result, nextPage, eTag, status: res.status,
+                    headers: res.headers, timestamp: res.timestamp, size, expiry
                   });
                 }
               }
@@ -1006,6 +1016,10 @@ if (typeof require !== 'undefined') {
       }
     }
     if (headers.has('content-type')) metadata.contentType = headers.get('content-type');
+  }
+
+  function isBooleanResult(status, value) {
+    return (status === 204 || status === 404) && typeof value === 'boolean';
   }
 
   function parseExpiry(headers) {

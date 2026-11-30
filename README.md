@@ -14,7 +14,11 @@ Inspired by [simple-github](https://github.com/tobie/simple-github), [octo](http
 
 You need to ensure that an ES2015-compatible `Promise` class is defined.
 
-Caching is enabled by default but you can override with a custom instance of [LRUCache](https://github.com/isaacs/node-lru-cache) passed as an option to the constructor.  If the cache is enabled Hubkit respects `Cache-Control` headers on the response (that GitHub currently seems to set to 1 minute for all requests), and will return a potentially stale value from the cache unless you specify `{fresh: true}`.
+Caching is enabled by default. To use a custom cache, pass an instance of
+[LRUCache](https://github.com/isaacs/node-lru-cache) to the constructor. Hubkit uses response
+`Cache-Control` headers to decide how long a cached response is fresh. Set `fresh: true` to request
+a fresh response. The `stale` and `immutable` options take precedence when a cached value is
+available.
 
 #### Usage
 
@@ -271,7 +275,9 @@ caches must preserve `nextPage` for manual pagination on cache hits and 304 resp
 You can use the (approximate) `size` field to help your cache determine when to evict items, but note that it tends to underestimate the actual size size of the object by 3-4x.  The
 default cache is set to hold ~10MB of the measured bytes amount (so ~30-40MB of actual memory usage).
 While requests are being processed, the cache can also contain internal `{pending: number, cachedItem?: object, size: 100}` entries.  `cachedItem` retains the previous completed cache entry, when present, for conditional requests and 304 restoration.  Concurrent callers share individual fetches and raw response bodies, but run their own preparation callbacks, JSON parsing, pagination, and error/retry policies.  The initiating caller owns the transport-level `onReceive` callback.  The initiating caller reuses the transport's parsed response; joiners parse separate copies so pagination and error-handler mutations cannot affect another caller.  Pending entries are removed when all their callers finish unless replaced by a completed response; rejected promises are never cached.
-* `fresh`: If true, force a request to be issued to the server even if a cache is in use and an unexpired value available.  This is different from turning off the cache for the request since it can still make use of ETags and get a cheap 304 response in return.
+* `fresh`: If true, request a fresh response from GitHub even when an unexpired value is cached.
+  `stale` and `immutable` take precedence and permit a cache hit. A fresh request can still use a
+  cached ETag and receive a `304`.
 * `maxItemSizeRatio`: The maximum ratio of the size of any single item to the size of the cache, to avoid blowing away the entire cache with one huge item.  The default is set to 0.1, limiting each item to at most 1/10th the max size of the cache.
 * `stats`: Reports the cache hit rate via `hitRate` (number of items hit / total attempted) and `hitSizeRate` (total size of items hit / total attempted) attributes.  These metrics measure response reuse.  Joining a fetch counts as a hit when its response is processed, including HTTP errors whether the caller recovers, retries, or rejects.  Two callers sharing one 500 response record one miss and one hit; each retry records its own response separately.  Automatic REST pagination records each page separately.  A completed cache hit or 304 revalidation counts as one hit for the full cached result.  You can `reset()` the stats to start counting from scratch again.  A default instance is set on `Hubkit.defaults` but you can also assign a `new Hubkit.Stats()` to a `Hubkit` instance if you prefer.
 * `immutable`: If true, indicates that the return value for this call is immutable, so if it's available in the cache it can be reused without sending a request to GitHub to check freshness.
@@ -292,7 +298,9 @@ content.  Valid values are:
 the results before returning them.  Defaults to true.  If set to false and a result has more pages,
 you'll find a `next()` function on the result that you can call to get a promise with the next page
 of items.  This also works for GraphQL queries, as long as your query has a `$after: String` parameter defined, and the results have a single top-level key with `pageInfo {hasNextPage, endCursor}` and either `nodes` or `edges` children.  Use `edges` when you need per-edge fields such as `permission`.
-* `boolean`: If true, interprets a 404 as false and a 20x as true.
+* `boolean`: Interprets `204 No Content` as `true` and GitHub's standard `404 Not Found` response
+  as `false`. Both results are cacheable for GET requests. With neither `Cache-Control` nor an
+  `ETag`, the result has a 60-second freshness window.
 * `metadata`: The object on which to set metadata found in the response headers.  Defaults to `Hubkit`.
 * `ifNotFound`: A value to return instead of throwing an exception when the request results in a 404.
 * `ifGone`: A value to return instead of throwing an exception when the request results in a 410.
