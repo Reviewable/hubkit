@@ -230,7 +230,8 @@ partial data, such as network failures, also resolve the whole request with the 
 
 #### Automatic retries
 
-Automatic retries for network failures, server errors, and rate limits are restricted to idempotent
+Automatic retries for network failures, server errors, rate limits, and `raw` media requests that
+GitHub answers in another format are restricted to idempotent
 operations: REST `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT`, and `DELETE`, plus recognized GraphQL queries.
 By default, REST `POST`/`PATCH` requests and GraphQL mutations are not retried automatically, including
 mutations that return partial data alongside errors. Return `Hubkit.RETRY` from `onError` to

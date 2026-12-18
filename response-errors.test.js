@@ -294,3 +294,28 @@ test('successful JSON responses with responseType remain raw data', async () => 
     }
   }
 });
+
+test('a raw read is retried when GitHub disregards the raw media type', async () => {
+  for (const [idempotent, attempts] of [[undefined, 2], [false, 1]]) {
+    const sent = [];
+    const browser = {
+      self: {}, lrucache: require('lru-cache'), URL, AbortController, DOMException,
+      setTimeout, clearTimeout,
+      fetch: async () => {
+        sent.push(true);
+        const [body, contentType] = sent.length === 1 ?
+          ['{"content":""}', 'application/json'] : ['* @octocat', 'text/plain'];
+        return new globalThis.Response(body, {headers: {'content-type': contentType}});
+      }
+    };
+    vm.runInNewContext(readFileSync(require.resolve('./hubkit.js'), 'utf8'), browser);
+    const request = new browser.self.Hubkit().request(
+      '/repos/o/r/contents/CODEOWNERS', {media: 'raw', idempotent});
+    if (attempts === 1) {
+      await assert.rejects(request, /GitHub disregarded the 'raw' media type/);
+    } else {
+      assert.equal(await request, '* @octocat');
+    }
+    assert.equal(sent.length, attempts);
+  }
+});

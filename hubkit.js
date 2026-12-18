@@ -317,7 +317,8 @@ if (typeof require !== 'undefined') {
           }
         };
 
-        function handleError(error, res, status = res?.status, partialData = false) {
+        function handleError(
+            error, res, status = res?.status, partialData = false, transient = false) {
           error = attachErrorOptions(error, context.options);
           const headers = res && Object.fromEntries(
             [...res.headers].filter(([k]) => k !== 'authorization'));
@@ -356,7 +357,7 @@ if (typeof require !== 'undefined') {
             return;
           }
           if (value === undefined && idempotent) {
-            if (error.networkFailure || [500, 502, 503, 504].includes(status)) {
+            if (transient || error.networkFailure || [500, 502, 503, 504].includes(status)) {
               value = Hubkit.RETRY;
             } else if (error.retryType && error.retryDelay !== undefined &&
                 (!options.timeout || error.retryDelay < options.timeout)) {
@@ -478,10 +479,10 @@ if (typeof require !== 'undefined') {
             } else if (options.media === 'raw' && !(
               /^(?:text\/plain|application\/octet-stream) *;?/.test(res.headers.get('content-type'))
             )) {
-              // retry if github disregards 'raw'
+              // GitHub sometimes disregards 'raw', so an idempotent request is retried.
               handleError(new Error(
                 formatError('Hubkit', 'GitHub disregarded the \'raw\' media type')
-              ), res);
+              ), res, res.status, false, true);
             } else {
               const pageSize = cacheable ? (
                 (rawData ? rawData.length || rawData.size || rawData.byteLength :
